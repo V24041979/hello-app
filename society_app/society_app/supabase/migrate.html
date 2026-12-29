@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="ai-generated" content="Yes"><meta name="ai-generated-by" content="S&amp;P Global"><meta name="digital-source-type" content="http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One-time migration: Browser backup -> Supabase</title>
+<style>body{font-family:Segoe UI,Arial;max-width:760px;margin:30px auto;padding:0 16px;color:#1c2a44}input,button{font:inherit;padding:9px 12px;margin:4px 0}
+button{background:#12306b;color:#fff;border:0;border-radius:8px;cursor:pointer}pre{background:#0b1d3a;color:#bfe3c8;padding:14px;border-radius:10px;min-height:160px;white-space:pre-wrap}fieldset{border:1px solid #c5d1e6;border-radius:10px;margin:14px 0}</style></head>
+<body>
+<h2>Migrate browser data to Supabase (one-time)</h2>
+<p>Before using this page: (1) run <code>schema.sql</code>, (2) deploy the <code>manage-user</code> function, (3) create the first admin (see SUPABASE_MIGRATION.md, step 5), (4) fill in the URL and key in <code>js/config.js</code>.</p>
+<fieldset><legend>1. Sign in as the Supabase admin</legend>
+ <input id="m" placeholder="Admin mobile" maxlength="10"> <input id="p" type="password" placeholder="Password"></fieldset>
+<fieldset><legend>2. Choose the backup file (downloaded from the old app: Reports and Exports &gt; Settings &gt; Download Backup)</legend>
+ <input id="f" type="file" accept=".json"></fieldset>
+<fieldset><legend>3. Temporary password for every migrated member / admin</legend>
+ <p style="margin:0;font-size:13px">Old passwords cannot be copied (they are one-way hashed). Everyone gets this temporary password and is asked to change it at first login.</p>
+ <input id="t" value="Welcome@123" minlength="6"></fieldset>
+<button id="go">Start migration</button>
+<pre id="log">Waiting...</pre>
+<script src="../js/config.js"></script>
+<script>
+  APP_CONFIG.storage = 'supabase';
+  if (typeof supabase === 'undefined') document.write('<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"><\/script>');
+</script>
+<script src="../js/supabase-adapter.js"></script>
+<script>const DB = SupabaseDB();</script>
+<script>
+const log = t => { const l = document.getElementById('log'); l.textContent += '\n' + t; l.scrollTop = l.scrollHeight; };
+document.getElementById('go').onclick = async () => {
+  document.getElementById('log').textContent = 'Starting...';
+  try {
+    const file = document.getElementById('f').files[0]; if (!file) throw new Error('Choose the backup file first');
+    const data = JSON.parse(await file.text()); if (data._app !== 'ytccms') throw new Error('Not a valid backup file');
+    const tmp = document.getElementById('t').value; if (tmp.length < 6) throw new Error('Temporary password needs 6+ characters');
+    await DB.init();
+    await DB.auth.login('admin', document.getElementById('m').value.trim(), document.getElementById('p').value); log('Signed in as admin');
+
+    const s = data.society_settings[0]; if (s) { delete s.id; await DB.settings.save(s); log('Society settings copied'); }
+
+    const existingAdmins = await DB.list('admins');
+    for (const a of data.admins) {
+      const ex = existingAdmins.find(x => x.mobile === a.mobile);
+      if (ex) { if (!ex.auth_user_id) { await DB.auth.setPassword('admin', ex.id, tmp); log('Login created for existing admin: ' + a.name); } else log('Admin exists, skipped: ' + a.name); continue; }
+      const row = { ...a }; delete row.password_hash; delete row.created_at;
+      await DB.insert('admins', row); await DB.auth.setPassword('admin', a.id, tmp); log('Admin migrated: ' + a.name);
+    }
+    for (const t of ['members', 'family_members', 'subscriptions', 'payments', 'loans', 'loan_repayments', 'fund_entries', 'fund_publications', 'announcements', 'meetings', 'meeting_attendance', 'documents', 'messages']) {
+      let n = 0;
+      for (const r of (data[t] || [])) { const row = { ...r }; delete row.password_hash; await DB.insert(t, row); n++; if (n % 20 === 0) log(`  ${t}: ${n}/${(data[t] || []).length}`); }
+      log(`${t}: ${n} rows copied`);
+    }
+    for (const m of data.members) { await DB.auth.setPassword('member', m.id, tmp); }
+    log(`Logins created for ${data.members.length} members.`);
+    log('\nDONE. Now set storage to "supabase" in js/config.js (see the guide).');
+  } catch (e) { log('ERROR: ' + e.message); }
+};
+</script></body></html>
